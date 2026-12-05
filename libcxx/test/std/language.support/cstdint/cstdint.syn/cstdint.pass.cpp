@@ -209,6 +209,19 @@ int main(int, char**)
     static_assert(UINT_FAST32_MAX >= 4294967295U, "UINT_FAST32_MAX >= 4294967295");
     static_assert(UINT_FAST64_MAX >= 18446744073709551615ULL, "UINT_FAST64_MAX >= 18446744073709551615ULL");
 
+#if TEST_STD_VER >= 11
+    // The limit macros have the type of the corresponding integer after promotion.
+    ASSERT_SAME_TYPE(decltype(INT64_MIN), decltype(+std::int64_t()));
+    ASSERT_SAME_TYPE(decltype(INT64_MAX), decltype(+std::int64_t()));
+    ASSERT_SAME_TYPE(decltype(UINT64_MAX), decltype(+std::uint64_t()));
+    ASSERT_SAME_TYPE(decltype(INT_FAST64_MIN), decltype(+std::int_fast64_t()));
+    ASSERT_SAME_TYPE(decltype(INT_FAST64_MAX), decltype(+std::int_fast64_t()));
+    ASSERT_SAME_TYPE(decltype(UINT_FAST64_MAX), decltype(+std::uint_fast64_t()));
+    ASSERT_SAME_TYPE(decltype(INT_LEAST64_MIN), decltype(+std::int_least64_t()));
+    ASSERT_SAME_TYPE(decltype(INT_LEAST64_MAX), decltype(+std::int_least64_t()));
+    ASSERT_SAME_TYPE(decltype(UINT_LEAST64_MAX), decltype(+std::uint_least64_t()));
+#endif
+
     // INTPTR_MIN
     assert(INTPTR_MIN == std::numeric_limits<std::intptr_t>::min());
 
