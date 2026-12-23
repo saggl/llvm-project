@@ -145,3 +145,88 @@ return:
   %retval.0 = phi i64 [ %div6, %sw.bb5 ], [ %div4, %sw.bb3 ], [ %div2, %sw.bb1 ], [ %div, %sw.bb ]
   ret i64 %retval.0
 }
+
+define i32 @sink_bitwise_minsize(i32 %x, i32 %flags) minsize {
+; CHECK-LABEL: define i32 @sink_bitwise_minsize(
+; CHECK-SAME: i32 [[X:%.*]], i32 [[FLAGS:%.*]]) #[[ATTR0:[0-9]+]] {
+; CHECK-NEXT:  [[ENTRY:.*:]]
+; CHECK-NEXT:    [[SWITCH_TABLEIDX:%.*]] = sub i32 [[X]], 1
+; CHECK-NEXT:    [[TMP0:%.*]] = icmp ult i32 [[SWITCH_TABLEIDX]], 4
+; CHECK-NEXT:    [[SWITCH_SHIFT:%.*]] = shl i32 8, [[SWITCH_TABLEIDX]]
+; CHECK-NEXT:    [[VD:%.*]] = or i32 [[FLAGS]], [[SWITCH_SHIFT]]
+; CHECK-NEXT:    [[R:%.*]] = select i1 [[TMP0]], i32 [[VD]], i32 [[FLAGS]]
+; CHECK-NEXT:    ret i32 [[R]]
+;
+entry:
+  switch i32 %x, label %exit [
+  i32 1, label %a
+  i32 2, label %b
+  i32 3, label %c
+  i32 4, label %d
+  ]
+a:
+  %va = or i32 %flags, 8
+  br label %exit
+b:
+  %vb = or i32 %flags, 16
+  br label %exit
+c:
+  %vc = or i32 %flags, 32
+  br label %exit
+d:
+  %vd = or i32 %flags, 64
+  br label %exit
+exit:
+  %r = phi i32 [ %flags, %entry ], [ %va, %a ], [ %vb, %b ], [ %vc, %c ], [ %vd, %d ]
+  ret i32 %r
+}
+
+define i32 @preserve_bitwise(i32 %x, i32 %flags) {
+; CHECK-LABEL: define i32 @preserve_bitwise(
+; CHECK-SAME: i32 [[X:%.*]], i32 [[FLAGS:%.*]]) {
+; CHECK-NEXT:  [[ENTRY:.*]]:
+; CHECK-NEXT:    switch i32 [[X]], label %[[EXIT:.*]] [
+; CHECK-NEXT:      i32 1, label %[[A:.*]]
+; CHECK-NEXT:      i32 2, label %[[B:.*]]
+; CHECK-NEXT:      i32 3, label %[[C:.*]]
+; CHECK-NEXT:      i32 4, label %[[D:.*]]
+; CHECK-NEXT:    ]
+; CHECK:       [[A]]:
+; CHECK-NEXT:    [[VA:%.*]] = or i32 [[FLAGS]], 8
+; CHECK-NEXT:    br label %[[EXIT]]
+; CHECK:       [[B]]:
+; CHECK-NEXT:    [[VB:%.*]] = or i32 [[FLAGS]], 16
+; CHECK-NEXT:    br label %[[EXIT]]
+; CHECK:       [[C]]:
+; CHECK-NEXT:    [[VC:%.*]] = or i32 [[FLAGS]], 32
+; CHECK-NEXT:    br label %[[EXIT]]
+; CHECK:       [[D]]:
+; CHECK-NEXT:    [[VD:%.*]] = or i32 [[FLAGS]], 64
+; CHECK-NEXT:    br label %[[EXIT]]
+; CHECK:       [[EXIT]]:
+; CHECK-NEXT:    [[R:%.*]] = phi i32 [ [[FLAGS]], %[[ENTRY]] ], [ [[VA]], %[[A]] ], [ [[VB]], %[[B]] ], [ [[VC]], %[[C]] ], [ [[VD]], %[[D]] ]
+; CHECK-NEXT:    ret i32 [[R]]
+;
+entry:
+  switch i32 %x, label %exit [
+  i32 1, label %a
+  i32 2, label %b
+  i32 3, label %c
+  i32 4, label %d
+  ]
+a:
+  %va = or i32 %flags, 8
+  br label %exit
+b:
+  %vb = or i32 %flags, 16
+  br label %exit
+c:
+  %vc = or i32 %flags, 32
+  br label %exit
+d:
+  %vd = or i32 %flags, 64
+  br label %exit
+exit:
+  %r = phi i32 [ %flags, %entry ], [ %va, %a ], [ %vb, %b ], [ %vc, %c ], [ %vd, %d ]
+  ret i32 %r
+}

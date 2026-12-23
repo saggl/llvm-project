@@ -2580,8 +2580,23 @@ static bool sinkCommonCodeFromPredecessors(BasicBlock *BB) {
       // See https://bugs.llvm.org/show_bug.cgi?id=30244
       LRI.reset();
       int Idx = 0;
+      // Sinking a bitwise operation shared by all non-default cases can
+      // expose a switch on constants. The new block then replaces the
+      // case blocks instead of adding another branch on every path.
       bool Profitable = false;
-      while (Idx < ScanIdx) {
+      if (BB->getParent()->hasMinSize() && UnconditionalPreds.size() >= 3 &&
+          (*LRI)[0]->isBitwiseLogicOp()) {
+        auto *Pred = UnconditionalPreds.front()->getSinglePredecessor();
+        auto *SI = Pred ? dyn_cast<SwitchInst>(Pred->getTerminator()) : nullptr;
+        Profitable = SI && SI->getDefaultDest() == BB &&
+                     SI->getNumCases() == UnconditionalPreds.size() &&
+                     all_of(*LRI, [Pred](Instruction *I) {
+                       return I->getParent()->getSinglePredecessor() == Pred &&
+                              !I->getPrevNode() &&
+                              isa<ConstantInt>(I->getOperand(1));
+                     });
+      }
+      while (!Profitable && Idx < ScanIdx) {
         if (!isSafeToSpeculativelyExecute((*LRI)[0])) {
           Profitable = true;
           break;
