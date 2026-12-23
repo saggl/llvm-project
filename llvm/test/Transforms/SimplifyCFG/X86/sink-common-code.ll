@@ -2219,6 +2219,147 @@ join:
   ret i32 %phi
 }
 
+define void @sink_update(i1 %cond, ptr %p, ptr %q) minsize {
+; CHECK-LABEL: @sink_update(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[B:%.*]] = getelementptr i32, ptr [[Q:%.*]], i32 2
+; CHECK-NEXT:    [[A:%.*]] = getelementptr i32, ptr [[P:%.*]], i32 1
+; CHECK-NEXT:    [[B_SINK1:%.*]] = select i1 [[COND:%.*]], ptr [[A]], ptr [[B]]
+; CHECK-NEXT:    [[Y:%.*]] = load volatile i32, ptr [[B_SINK1]], align 4
+; CHECK-NEXT:    [[V:%.*]] = or i32 [[Y]], 1
+; CHECK-NEXT:    store volatile i32 [[V]], ptr [[B_SINK1]], align 4
+; CHECK-NEXT:    ret void
+;
+entry:
+  br i1 %cond, label %left, label %right
+left:
+  %a = getelementptr i32, ptr %p, i32 1
+  %x = load volatile i32, ptr %a
+  %u = or i32 %x, 1
+  store volatile i32 %u, ptr %a
+  br label %exit
+right:
+  %b = getelementptr i32, ptr %q, i32 2
+  %y = load volatile i32, ptr %b
+  %v = or i32 %y, 1
+  store volatile i32 %v, ptr %b
+  br label %exit
+exit:
+  ret void
+}
+
+define void @keep_folded_geps(i1 %cond, ptr %p, ptr %q) {
+; CHECK-LABEL: @keep_folded_geps(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br i1 [[COND:%.*]], label [[LEFT:%.*]], label [[RIGHT:%.*]]
+; CHECK:       left:
+; CHECK-NEXT:    [[A:%.*]] = getelementptr i32, ptr [[P:%.*]], i32 1
+; CHECK-NEXT:    [[X:%.*]] = load volatile i32, ptr [[A]], align 4
+; CHECK-NEXT:    [[U:%.*]] = or i32 [[X]], 1
+; CHECK-NEXT:    store volatile i32 [[U]], ptr [[A]], align 4
+; CHECK-NEXT:    br label [[EXIT:%.*]]
+; CHECK:       right:
+; CHECK-NEXT:    [[B:%.*]] = getelementptr i32, ptr [[Q:%.*]], i32 2
+; CHECK-NEXT:    [[Y:%.*]] = load volatile i32, ptr [[B]], align 4
+; CHECK-NEXT:    [[V:%.*]] = or i32 [[Y]], 1
+; CHECK-NEXT:    store volatile i32 [[V]], ptr [[B]], align 4
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    ret void
+;
+entry:
+  br i1 %cond, label %left, label %right
+left:
+  %a = getelementptr i32, ptr %p, i32 1
+  %x = load volatile i32, ptr %a
+  %u = or i32 %x, 1
+  store volatile i32 %u, ptr %a
+  br label %exit
+right:
+  %b = getelementptr i32, ptr %q, i32 2
+  %y = load volatile i32, ptr %b
+  %v = or i32 %y, 1
+  store volatile i32 %v, ptr %b
+  br label %exit
+exit:
+  ret void
+}
+
+define void @different_store_address(i1 %cond, ptr %p, ptr %q) minsize {
+; CHECK-LABEL: @different_store_address(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br i1 [[COND:%.*]], label [[LEFT:%.*]], label [[RIGHT:%.*]]
+; CHECK:       left:
+; CHECK-NEXT:    [[A:%.*]] = getelementptr i32, ptr [[P:%.*]], i32 1
+; CHECK-NEXT:    [[X:%.*]] = load volatile i32, ptr [[A]], align 4
+; CHECK-NEXT:    [[U:%.*]] = or i32 [[X]], 1
+; CHECK-NEXT:    store volatile i32 [[U]], ptr [[A]], align 4
+; CHECK-NEXT:    br label [[EXIT:%.*]]
+; CHECK:       right:
+; CHECK-NEXT:    [[B:%.*]] = getelementptr i32, ptr [[Q:%.*]], i32 2
+; CHECK-NEXT:    [[Y:%.*]] = load volatile i32, ptr [[B]], align 4
+; CHECK-NEXT:    [[V:%.*]] = or i32 [[Y]], 1
+; CHECK-NEXT:    store volatile i32 [[V]], ptr [[Q]], align 4
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    ret void
+;
+entry:
+  br i1 %cond, label %left, label %right
+left:
+  %a = getelementptr i32, ptr %p, i32 1
+  %x = load volatile i32, ptr %a
+  %u = or i32 %x, 1
+  store volatile i32 %u, ptr %a
+  br label %exit
+right:
+  %b = getelementptr i32, ptr %q, i32 2
+  %y = load volatile i32, ptr %b
+  %v = or i32 %y, 1
+  store volatile i32 %v, ptr %q
+  br label %exit
+exit:
+  ret void
+}
+
+
+define void @different_masks(i1 %cond, ptr %p, ptr %q) minsize {
+; CHECK-LABEL: @different_masks(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br i1 [[COND:%.*]], label [[LEFT:%.*]], label [[RIGHT:%.*]]
+; CHECK:       left:
+; CHECK-NEXT:    [[A:%.*]] = getelementptr i32, ptr [[P:%.*]], i32 1
+; CHECK-NEXT:    [[X:%.*]] = load volatile i32, ptr [[A]], align 4
+; CHECK-NEXT:    [[U:%.*]] = or i32 [[X]], 1
+; CHECK-NEXT:    store volatile i32 [[U]], ptr [[A]], align 4
+; CHECK-NEXT:    br label [[EXIT:%.*]]
+; CHECK:       right:
+; CHECK-NEXT:    [[B:%.*]] = getelementptr i32, ptr [[Q:%.*]], i32 2
+; CHECK-NEXT:    [[Y:%.*]] = load volatile i32, ptr [[B]], align 4
+; CHECK-NEXT:    [[V:%.*]] = or i32 [[Y]], 2
+; CHECK-NEXT:    store volatile i32 [[V]], ptr [[B]], align 4
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    ret void
+;
+entry:
+  br i1 %cond, label %left, label %right
+left:
+  %a = getelementptr i32, ptr %p, i32 1
+  %x = load volatile i32, ptr %a
+  %u = or i32 %x, 1
+  store volatile i32 %u, ptr %a
+  br label %exit
+right:
+  %b = getelementptr i32, ptr %q, i32 2
+  %y = load volatile i32, ptr %b
+  %v = or i32 %y, 2
+  store volatile i32 %v, ptr %b
+  br label %exit
+exit:
+  ret void
+}
+
 declare void @dummy()
 declare void @use.ptr(ptr)
 

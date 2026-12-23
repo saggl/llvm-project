@@ -2475,6 +2475,34 @@ static bool sinkCommonCodeFromPredecessors(BasicBlock *BB) {
       return false;
     };
 
+    // At minsize, a read-modify-write can share a single address PHI.
+    // Keep folded addressing modes if the operation also needs a PHI
+    // for a different value on each path.
+    auto CanShareAddress = [&](Use &U, ArrayRef<Value *> Ptrs) {
+      if (HaveNonUnconditionalPredecessors || !BB->getParent()->hasMinSize())
+        return false;
+
+      auto *Store = dyn_cast<StoreInst>(
+          UnconditionalPreds.front()->getTerminator()->getPrevNode());
+      if (!Store || !InstructionsToSink.contains(Store))
+        return false;
+      auto *Op = dyn_cast<BinaryOperator>(Store->getValueOperand());
+      if (!Op || !InstructionsToSink.contains(Op))
+        return false;
+      auto *Load = dyn_cast<LoadInst>(Op->getOperand(0));
+      if (!Load || !InstructionsToSink.contains(Load) ||
+          (U.getUser() != Store && U.getUser() != Load) ||
+          PHIOperands.contains(&Op->getOperandUse(1)))
+        return false;
+
+      auto *Other =
+          U.getUser() == Store
+              ? &Load->getOperandUse(LoadInst::getPointerOperandIndex())
+              : &Store->getOperandUse(StoreInst::getPointerOperandIndex());
+      auto It = PHIOperands.find(Other);
+      return It != PHIOperands.end() && Ptrs == ArrayRef<Value *>(It->second);
+    };
+
     // Okay, we *could* sink last ScanIdx instructions. But how many can we
     // actually sink before encountering instruction that is unprofitable to
     // sink?
@@ -2491,7 +2519,9 @@ static bool sinkCommonCodeFromPredecessors(BasicBlock *BB) {
           // mode. Additionally, a load of a gep is easier to analyze than a
           // load of a phi.
           if (IsMemOperand(U) &&
-              any_of(It->second, [](Value *V) { return isa<GEPOperator>(V); }))
+              any_of(It->second,
+                     [](Value *V) { return isa<GEPOperator>(V); }) &&
+              !CanShareAddress(U, It->second))
             return false;
           // FIXME: this check is overly optimistic. We may end up not sinking
           // said instruction, due to the very same profitability check.
