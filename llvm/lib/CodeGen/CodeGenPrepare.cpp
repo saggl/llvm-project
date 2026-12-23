@@ -8644,9 +8644,48 @@ static bool tryUnmergingGEPsAcrossIndirectBr(GetElementPtrInst *GEPI,
   return true;
 }
 
+// A zero test of a 0/1 flag proves that the flag is one on the nonzero
+// edge. Reuse it for a PHI there instead of materializing another one.
+static bool reuseFlagOnNonZeroEdge(CondBrInst *Branch) {
+  auto *Cmp = dyn_cast<ICmpInst>(Branch->getCondition());
+  if (!Cmp || !Cmp->isEquality() || !Cmp->hasOneUse() ||
+      !match(Cmp->getOperand(1), m_Zero()) ||
+      Branch->getSuccessor(0) == Branch->getSuccessor(1))
+    return false;
+
+  Value *Flag = Cmp->getOperand(0);
+  if (!isa<PHINode>(Flag) || !Flag->getType()->isIntegerTy())
+    return false;
+
+  BasicBlock *Dest =
+      Branch->getSuccessor(Cmp->getPredicate() == ICmpInst::ICMP_EQ);
+  for (PHINode &PN : Dest->phis()) {
+    // Only reuse a flag already incoming to this PHI on another edge.
+    // Otherwise we can extend its live range for no benefit.
+    if (PN.getType() != Flag->getType() ||
+        !match(PN.getIncomingValueForBlock(Branch->getParent()), m_One()) ||
+        !is_contained(PN.incoming_values(), Flag))
+      continue;
+    if (!computeKnownBits(Flag, Branch->getDataLayout()).getMaxValue().isOne())
+      return false;
+
+    // The test and the new use must agree even if the flag may be undef.
+    if (!isGuaranteedNotToBeUndef(Flag)) {
+      Flag = IRBuilder<>(Cmp).CreateFreeze(Flag);
+      Cmp->setOperand(0, Flag);
+    }
+    PN.setIncomingValueForBlock(Branch->getParent(), Flag);
+    return true;
+  }
+  return false;
+}
+
 static bool optimizeBranch(CondBrInst *Branch, const TargetLowering &TLI,
                            SmallPtrSet<BasicBlock *, 32> &FreshBBs,
                            bool IsHugeFunc) {
+  if (Branch->getFunction()->hasMinSize() && reuseFlagOnNonZeroEdge(Branch))
+    return true;
+
   // Try and convert
   //  %c = icmp ult %x, 8
   //  br %c, bla, blb

@@ -334,3 +334,203 @@ else:
 }
 
 declare void @other()
+
+define i32 @reuse_flag(i1 %done, i1 %set) minsize {
+; CHECK-LABEL: @reuse_flag(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br label [[LOOP:%.*]]
+; CHECK:       loop:
+; CHECK-NEXT:    [[FLAG:%.*]] = phi i32 [ 0, [[ENTRY:%.*]] ], [ [[NEXT:%.*]], [[BODY:%.*]] ]
+; CHECK-NEXT:    br i1 [[DONE:%.*]], label [[CHECK:%.*]], label [[BODY]]
+; CHECK:       body:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    [[NEXT]] = select i1 [[SET:%.*]], i32 1, i32 [[FLAG]]
+; CHECK-NEXT:    br label [[LOOP]]
+; CHECK:       check:
+; CHECK-NEXT:    [[TMP0:%.*]] = freeze i32 [[FLAG]]
+; CHECK-NEXT:    [[TEST:%.*]] = icmp eq i32 [[TMP0]], 0
+; CHECK-NEXT:    br i1 [[TEST]], label [[OK:%.*]], label [[EXIT:%.*]]
+; CHECK:       ok:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    [[R:%.*]] = phi i32 [ [[TMP0]], [[CHECK]] ], [ [[FLAG]], [[OK]] ]
+; CHECK-NEXT:    ret i32 [[R]]
+;
+entry:
+  br label %loop
+loop:
+  %flag = phi i32 [ 0, %entry ], [ %next, %body ]
+  br i1 %done, label %check, label %body
+body:
+  call void @other()
+  %next = select i1 %set, i32 1, i32 %flag
+  br label %loop
+check:
+  %test = icmp eq i32 %flag, 0
+  br i1 %test, label %ok, label %exit
+ok:
+  call void @other()
+  br label %exit
+exit:
+  %r = phi i32 [ 1, %check ], [ %flag, %ok ]
+  ret i32 %r
+}
+
+define i32 @reuse_flag_ne(i1 %set, i1 %ready) minsize {
+; CHECK-LABEL: @reuse_flag_ne(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br i1 [[SET:%.*]], label [[SET_FLAG:%.*]], label [[JOIN:%.*]]
+; CHECK:       set_flag:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    br label [[JOIN]]
+; CHECK:       join:
+; CHECK-NEXT:    [[FLAG:%.*]] = phi i32 [ 0, [[ENTRY:%.*]] ], [ 1, [[SET_FLAG]] ]
+; CHECK-NEXT:    br i1 [[READY:%.*]], label [[EXIT:%.*]], label [[CHECK:%.*]]
+; CHECK:       check:
+; CHECK-NEXT:    [[TEST:%.*]] = icmp ne i32 [[FLAG]], 0
+; CHECK-NEXT:    br i1 [[TEST]], label [[EXIT]], label [[OK:%.*]]
+; CHECK:       ok:
+; CHECK-NEXT:    ret i32 42
+; CHECK:       exit:
+; CHECK-NEXT:    ret i32 [[FLAG]]
+;
+entry:
+  br i1 %set, label %set_flag, label %join
+set_flag:
+  call void @other()
+  br label %join
+join:
+  %flag = phi i32 [ 0, %entry ], [ 1, %set_flag ]
+  br i1 %ready, label %exit, label %check
+check:
+  %test = icmp ne i32 %flag, 0
+  br i1 %test, label %exit, label %ok
+ok:
+  ret i32 42
+exit:
+  %r = phi i32 [ 1, %check ], [ %flag, %join ]
+  ret i32 %r
+}
+
+define i32 @preserve_non_boolean(i1 %done, i1 %set) minsize {
+; CHECK-LABEL: @preserve_non_boolean(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br label [[LOOP:%.*]]
+; CHECK:       loop:
+; CHECK-NEXT:    [[FLAG:%.*]] = phi i32 [ 0, [[ENTRY:%.*]] ], [ [[NEXT:%.*]], [[BODY:%.*]] ]
+; CHECK-NEXT:    br i1 [[DONE:%.*]], label [[CHECK:%.*]], label [[BODY]]
+; CHECK:       body:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    [[NEXT]] = select i1 [[SET:%.*]], i32 2, i32 [[FLAG]]
+; CHECK-NEXT:    br label [[LOOP]]
+; CHECK:       check:
+; CHECK-NEXT:    [[TEST:%.*]] = icmp eq i32 [[FLAG]], 0
+; CHECK-NEXT:    br i1 [[TEST]], label [[OK:%.*]], label [[EXIT:%.*]]
+; CHECK:       ok:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    [[R:%.*]] = phi i32 [ 1, [[CHECK]] ], [ [[FLAG]], [[OK]] ]
+; CHECK-NEXT:    ret i32 [[R]]
+;
+entry:
+  br label %loop
+loop:
+  %flag = phi i32 [ 0, %entry ], [ %next, %body ]
+  br i1 %done, label %check, label %body
+body:
+  call void @other()
+  %next = select i1 %set, i32 2, i32 %flag
+  br label %loop
+check:
+  %test = icmp eq i32 %flag, 0
+  br i1 %test, label %ok, label %exit
+ok:
+  call void @other()
+  br label %exit
+exit:
+  %r = phi i32 [ 1, %check ], [ %flag, %ok ]
+  ret i32 %r
+}
+
+define i32 @preserve_default(i1 %done, i1 %set) {
+; CHECK-LABEL: @preserve_default(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br label [[LOOP:%.*]]
+; CHECK:       loop:
+; CHECK-NEXT:    [[FLAG:%.*]] = phi i32 [ 0, [[ENTRY:%.*]] ], [ [[NEXT:%.*]], [[BODY:%.*]] ]
+; CHECK-NEXT:    br i1 [[DONE:%.*]], label [[CHECK:%.*]], label [[BODY]]
+; CHECK:       body:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    [[NEXT]] = select i1 [[SET:%.*]], i32 1, i32 [[FLAG]]
+; CHECK-NEXT:    br label [[LOOP]]
+; CHECK:       check:
+; CHECK-NEXT:    [[TEST:%.*]] = icmp eq i32 [[FLAG]], 0
+; CHECK-NEXT:    br i1 [[TEST]], label [[OK:%.*]], label [[EXIT:%.*]]
+; CHECK:       ok:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    [[R:%.*]] = phi i32 [ 1, [[CHECK]] ], [ [[FLAG]], [[OK]] ]
+; CHECK-NEXT:    ret i32 [[R]]
+;
+entry:
+  br label %loop
+loop:
+  %flag = phi i32 [ 0, %entry ], [ %next, %body ]
+  br i1 %done, label %check, label %body
+body:
+  call void @other()
+  %next = select i1 %set, i32 1, i32 %flag
+  br label %loop
+check:
+  %test = icmp eq i32 %flag, 0
+  br i1 %test, label %ok, label %exit
+ok:
+  call void @other()
+  br label %exit
+exit:
+  %r = phi i32 [ 1, %check ], [ %flag, %ok ]
+  ret i32 %r
+}
+define i32 @preserve_new_incoming(i1 %done, i1 %set) minsize {
+; CHECK-LABEL: @preserve_new_incoming(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br label [[LOOP:%.*]]
+; CHECK:       loop:
+; CHECK-NEXT:    [[FLAG:%.*]] = phi i32 [ 0, [[ENTRY:%.*]] ], [ [[NEXT:%.*]], [[BODY:%.*]] ]
+; CHECK-NEXT:    br i1 [[DONE:%.*]], label [[CHECK:%.*]], label [[BODY]]
+; CHECK:       body:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    [[NEXT]] = select i1 [[SET:%.*]], i32 1, i32 [[FLAG]]
+; CHECK-NEXT:    br label [[LOOP]]
+; CHECK:       check:
+; CHECK-NEXT:    [[TEST:%.*]] = icmp eq i32 [[FLAG]], 0
+; CHECK-NEXT:    br i1 [[TEST]], label [[OK:%.*]], label [[EXIT:%.*]]
+; CHECK:       ok:
+; CHECK-NEXT:    call void @other()
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    [[R:%.*]] = phi i32 [ 1, [[CHECK]] ], [ 0, [[OK]] ]
+; CHECK-NEXT:    ret i32 [[R]]
+;
+entry:
+  br label %loop
+loop:
+  %flag = phi i32 [ 0, %entry ], [ %next, %body ]
+  br i1 %done, label %check, label %body
+body:
+  call void @other()
+  %next = select i1 %set, i32 1, i32 %flag
+  br label %loop
+check:
+  %test = icmp eq i32 %flag, 0
+  br i1 %test, label %ok, label %exit
+ok:
+  call void @other()
+  br label %exit
+exit:
+  %r = phi i32 [ 1, %check ], [ 0, %ok ]
+  ret i32 %r
+}
