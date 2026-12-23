@@ -99,3 +99,127 @@ define i32 @neg_sext_only(i8 %x, i8 %y) {
   %and = and i32 %s0, %s1
   ret i32 %and
 }
+
+define i32 @reuse_narrow_mask(i8 %x) minsize {
+; CHECK-LABEL: @reuse_narrow_mask(
+; CHECK-NEXT:    [[WIDE:%.*]] = zext i8 [[X:%.*]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[WIDE]])
+; CHECK-NEXT:    [[MASK:%.*]] = and i8 [[X]], 31
+; CHECK-NEXT:    [[EXT:%.*]] = zext nneg i8 [[MASK]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[EXT]])
+; CHECK-NEXT:    ret i32 [[EXT]]
+;
+  %wide = zext i8 %x to i32
+  call void @use32(i32 %wide)
+  %mask = and i8 %x, 31
+  %ext = zext i8 %mask to i32
+  call void @use32(i32 %ext)
+  %r = and i32 %wide, 31
+  ret i32 %r
+}
+
+define i32 @different_mask(i8 %x) minsize {
+; CHECK-LABEL: @different_mask(
+; CHECK-NEXT:    [[WIDE:%.*]] = zext i8 [[X:%.*]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[WIDE]])
+; CHECK-NEXT:    [[MASK:%.*]] = and i8 [[X]], 31
+; CHECK-NEXT:    [[EXT:%.*]] = zext nneg i8 [[MASK]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[EXT]])
+; CHECK-NEXT:    [[R:%.*]] = and i32 [[WIDE]], 63
+; CHECK-NEXT:    ret i32 [[R]]
+;
+  %wide = zext i8 %x to i32
+  call void @use32(i32 %wide)
+  %mask = and i8 %x, 31
+  %ext = zext i8 %mask to i32
+  call void @use32(i32 %ext)
+  %r = and i32 %wide, 63
+  ret i32 %r
+}
+
+define i32 @keep_wide_mask(i8 %x) {
+; CHECK-LABEL: @keep_wide_mask(
+; CHECK-NEXT:    [[WIDE:%.*]] = zext i8 [[X:%.*]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[WIDE]])
+; CHECK-NEXT:    [[MASK:%.*]] = and i8 [[X]], 31
+; CHECK-NEXT:    [[EXT:%.*]] = zext nneg i8 [[MASK]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[EXT]])
+; CHECK-NEXT:    [[R:%.*]] = and i32 [[WIDE]], 31
+; CHECK-NEXT:    ret i32 [[R]]
+;
+  %wide = zext i8 %x to i32
+  call void @use32(i32 %wide)
+  %mask = and i8 %x, 31
+  %ext = zext i8 %mask to i32
+  call void @use32(i32 %ext)
+  %r = and i32 %wide, 31
+  ret i32 %r
+}
+
+define i32 @non_dominating_mask(i8 %x, i1 %cond) minsize {
+; CHECK-LABEL: @non_dominating_mask(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[WIDE:%.*]] = zext i8 [[X:%.*]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[WIDE]])
+; CHECK-NEXT:    br i1 [[COND:%.*]], label [[THEN:%.*]], label [[EXIT:%.*]]
+; CHECK:       then:
+; CHECK-NEXT:    [[MASK:%.*]] = and i8 [[X]], 31
+; CHECK-NEXT:    [[EXT:%.*]] = zext nneg i8 [[MASK]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[EXT]])
+; CHECK-NEXT:    br label [[EXIT]]
+; CHECK:       exit:
+; CHECK-NEXT:    [[R:%.*]] = and i32 [[WIDE]], 31
+; CHECK-NEXT:    ret i32 [[R]]
+;
+entry:
+  %wide = zext i8 %x to i32
+  call void @use32(i32 %wide)
+  br i1 %cond, label %then, label %exit
+then:
+  %mask = and i8 %x, 31
+  %ext = zext i8 %mask to i32
+  call void @use32(i32 %ext)
+  br label %exit
+exit:
+  %r = and i32 %wide, 31
+  ret i32 %r
+}
+
+define i32 @sign_bit_in_mask(i8 %x) minsize {
+; CHECK-LABEL: @sign_bit_in_mask(
+; CHECK-NEXT:    [[WIDE:%.*]] = zext i8 [[X:%.*]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[WIDE]])
+; CHECK-NEXT:    [[MASK:%.*]] = and i8 [[X]], -97
+; CHECK-NEXT:    [[EXT:%.*]] = zext nneg i8 [[MASK]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[EXT]])
+; CHECK-NEXT:    [[R:%.*]] = and i32 [[WIDE]], 159
+; CHECK-NEXT:    ret i32 [[R]]
+;
+  %wide = zext i8 %x to i32
+  call void @use32(i32 %wide)
+  %mask = and i8 %x, 159
+  %ext = zext nneg i8 %mask to i32
+  call void @use32(i32 %ext)
+  %r = and i32 %wide, 159
+  ret i32 %r
+}
+
+
+define i32 @no_extended_mask(i8 %x) minsize {
+; CHECK-LABEL: @no_extended_mask(
+; CHECK-NEXT:    [[WIDE:%.*]] = zext i8 [[X:%.*]] to i32
+; CHECK-NEXT:    call void @use32(i32 [[WIDE]])
+; CHECK-NEXT:    [[MASK:%.*]] = and i8 [[X]], 31
+; CHECK-NEXT:    call void @use8(i8 [[MASK]])
+; CHECK-NEXT:    [[R:%.*]] = and i32 [[WIDE]], 31
+; CHECK-NEXT:    ret i32 [[R]]
+;
+  %wide = zext i8 %x to i32
+  call void @use32(i32 %wide)
+  %mask = and i8 %x, 31
+  call void @use8(i8 %mask)
+  %r = and i32 %wide, 31
+  ret i32 %r
+}
+
+declare void @use8(i8)

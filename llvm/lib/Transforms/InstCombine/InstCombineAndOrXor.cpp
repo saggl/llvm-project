@@ -1802,6 +1802,28 @@ static Instruction *foldLogicCastConstant(BinaryOperator &Logic, CastInst *Cast,
   // instruction may be cheaper (particularly in the case of vectors).
   Value *X;
   auto &DL = IC.getDataLayout();
+  // At minsize, reuse zext (and X, Mask) for and (zext X), Mask.
+  // Limit the search to one other user of X. A nonnegative narrow mask
+  // also makes a pre-existing zext nneg safe to reuse.
+  if (LogicOpc == Instruction::And && Logic.getFunction()->hasMinSize() &&
+      isa<ZExtInst>(Cast) && !Cast->hasOneUse() && isa<ConstantInt>(C) &&
+      cast<ConstantInt>(C)->getValue().getActiveBits() <
+          SrcTy->getIntegerBitWidth()) {
+    X = Cast->getOperand(0);
+    if (X->hasNUses(2)) {
+      Constant *Mask = ConstantExpr::getTrunc(C, SrcTy);
+      for (User *U : X->users()) {
+        if (!match(U, m_And(m_Specific(X), m_Specific(Mask))) ||
+            !U->hasOneUse())
+          continue;
+        auto *Ext = dyn_cast<ZExtInst>(*U->user_begin());
+        if (Ext && Ext->getType() == DestTy &&
+            IC.getDominatorTree().dominates(Ext, &Logic))
+          return IC.replaceInstUsesWith(Logic, Ext);
+      }
+    }
+  }
+
   if (match(Cast, m_OneUse(m_ZExt(m_Value(X))))) {
     PreservedCastFlags Flags;
     if (Constant *TruncC = getLosslessUnsignedTrunc(C, SrcTy, DL, &Flags)) {
