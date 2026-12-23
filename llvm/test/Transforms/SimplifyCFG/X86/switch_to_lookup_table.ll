@@ -1251,6 +1251,84 @@ return:
   ret ptr %retval.0
 }
 
+define i32 @shift_map(i8 %x) {
+; CHECK-LABEL: @shift_map(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[TMP0:%.*]] = icmp ult i8 [[X1:%.*]], 4
+; CHECK-NEXT:    [[X:%.*]] = zext i8 [[X1]] to i32
+; CHECK-NEXT:    [[SWITCH_SHIFT:%.*]] = shl i32 3, [[X]]
+; CHECK-NEXT:    [[SPEC_SELECT:%.*]] = select i1 [[TMP0]], i32 [[SWITCH_SHIFT]], i32 0
+; CHECK-NEXT:    ret i32 [[SPEC_SELECT]]
+;
+entry:
+  switch i8 %x, label %exit [
+  i8 0, label %a
+  i8 1, label %b
+  i8 2, label %c
+  i8 3, label %d
+  ]
+a: br label %exit
+b: br label %exit
+c: br label %exit
+d: br label %exit
+exit:
+  %r = phi i32 [ 0, %entry ], [ 3, %a ], [ 6, %b ], [ 12, %c ], [ 24, %d ]
+  ret i32 %r
+}
+
+define i4 @shift_map_wrap(i32 %x) {
+; CHECK-LABEL: @shift_map_wrap(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[TMP0:%.*]] = icmp ult i32 [[X:%.*]], 4
+; CHECK-NEXT:    [[SWITCH_CAST:%.*]] = trunc i32 [[X]] to i4
+; CHECK-NEXT:    [[SWITCH_SHIFT:%.*]] = shl i4 3, [[SWITCH_CAST]]
+; CHECK-NEXT:    [[R:%.*]] = select i1 [[TMP0]], i4 [[SWITCH_SHIFT]], i4 0
+; CHECK-NEXT:    ret i4 [[R]]
+;
+entry:
+  switch i32 %x, label %exit [
+  i32 0, label %a
+  i32 1, label %b
+  i32 2, label %c
+  i32 3, label %d
+  ]
+a: br label %exit
+b: br label %exit
+c: br label %exit
+d: br label %exit
+exit:
+  %r = phi i4 [ 0, %entry ], [ 3, %a ], [ 6, %b ], [ 12, %c ], [ 8, %d ]
+  ret i4 %r
+}
+
+; The last index would shift by the bit width.
+define i3 @shift_map_too_wide(i32 %x) {
+; CHECK-LABEL: @shift_map_too_wide(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[TMP0:%.*]] = icmp ult i32 [[X:%.*]], 4
+; CHECK-NEXT:    [[SWITCH_CAST:%.*]] = trunc i32 [[X]] to i12
+; CHECK-NEXT:    [[SWITCH_SHIFTAMT:%.*]] = mul nuw nsw i12 [[SWITCH_CAST]], 3
+; CHECK-NEXT:    [[SWITCH_DOWNSHIFT:%.*]] = lshr i12 273, [[SWITCH_SHIFTAMT]]
+; CHECK-NEXT:    [[SWITCH_MASKED:%.*]] = trunc i12 [[SWITCH_DOWNSHIFT]] to i3
+; CHECK-NEXT:    [[R:%.*]] = select i1 [[TMP0]], i3 [[SWITCH_MASKED]], i3 0
+; CHECK-NEXT:    ret i3 [[R]]
+;
+entry:
+  switch i32 %x, label %exit [
+  i32 0, label %a
+  i32 1, label %b
+  i32 2, label %c
+  i32 3, label %d
+  ]
+a: br label %exit
+b: br label %exit
+c: br label %exit
+d: br label %exit
+exit:
+  %r = phi i3 [ 0, %entry ], [ 1, %a ], [ 2, %b ], [ 4, %c ], [ 0, %d ]
+  ret i3 %r
+}
+
 ; We can use linear mapping.
 define i8 @linearmap1(i32 %c) {
 ; CHECK-LABEL: @linearmap1(

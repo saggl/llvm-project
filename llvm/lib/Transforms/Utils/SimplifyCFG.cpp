@@ -210,6 +210,7 @@ extern cl::opt<bool> ProfcheckDisableMetadataFixes;
 STATISTIC(NumBitMaps, "Number of switch instructions turned into bitmaps");
 STATISTIC(NumLinearMaps,
           "Number of switch instructions turned into linear mapping");
+STATISTIC(NumShiftMaps, "Number of switch instructions turned into shifts");
 STATISTIC(NumLookupTables,
           "Number of switch instructions turned into lookup tables");
 STATISTIC(
@@ -6841,6 +6842,9 @@ private:
     // and addition instead of a table lookup.
     LinearMapKind,
 
+    // The value at index I is the first value shifted left by I.
+    ShiftMapKind,
+
     // For small tables with integer elements, we can pack them into a bitmap
     // that fits into a target-legal register. Values are retrieved by
     // shift and mask operations.
@@ -6864,8 +6868,10 @@ private:
   ConstantInt *BitMap = nullptr;
   IntegerType *BitMapElementTy = nullptr;
 
-  // For LinearMapKind, these are the constants used to derive the value.
-  ConstantInt *LinearOffset = nullptr;
+  // For LinearMapKind and ShiftMapKind, this is the value at index zero.
+  ConstantInt *MapBase = nullptr;
+
+  // For LinearMapKind, this is the difference between consecutive values.
   ConstantInt *LinearMultiplier = nullptr;
   bool LinearMapValWrapped = false;
 
@@ -6976,7 +6982,7 @@ SwitchReplacement::SwitchReplacement(
       PrevVal = Val;
     }
     if (LinearMappingPossible) {
-      LinearOffset = cast<ConstantInt>(TableContents[0]);
+      MapBase = cast<ConstantInt>(TableContents[0]);
       LinearMultiplier = ConstantInt::get(M.getContext(), DistToPrev);
       APInt M = LinearMultiplier->getValue();
       bool MayWrap = true;
@@ -6984,6 +6990,20 @@ SwitchReplacement::SwitchReplacement(
         (void)M.smul_ov(APInt(M.getBitWidth(), TableSize - 1), MayWrap);
       LinearMapValWrapped = NonMonotonic || MayWrap;
       Kind = LinearMapKind;
+      return;
+    }
+  }
+
+  // Recognize consecutive masks such as 8, 16, 32, 64. Every possible
+  // table index must be a valid shift amount, even when values wrap.
+  if (auto *Base = dyn_cast<ConstantInt>(TableContents.front())) {
+    if (TableSize <= Base->getBitWidth() &&
+        all_of(enumerate(TableContents), [&](auto Entry) {
+          auto *C = dyn_cast<ConstantInt>(Entry.value());
+          return C && C->getValue() == Base->getValue().shl(Entry.index());
+        })) {
+      MapBase = Base;
+      Kind = ShiftMapKind;
       return;
     }
   }
@@ -7063,6 +7083,11 @@ Value *SwitchReplacement::replaceSwitch(Value *Index, IRBuilder<> &Builder,
     llvm_unreachable("Cannot use an invalid switch replacement");
   case SingleValueKind:
     return SingleValue;
+  case ShiftMapKind: {
+    ++NumShiftMaps;
+    Value *ShiftAmt = Builder.CreateZExtOrTrunc(Index, ValueType, "switch.cast");
+    return Builder.CreateShl(MapBase, ShiftAmt, "switch.shift");
+  }
   case LinearMapKind: {
     ++NumLinearMaps;
     // Derive the result value from the input value.
@@ -7073,8 +7098,8 @@ Value *SwitchReplacement::replaceSwitch(Value *Index, IRBuilder<> &Builder,
                                  /*HasNUW = */ false,
                                  /*HasNSW = */ !LinearMapValWrapped);
 
-    if (!LinearOffset->isZero())
-      Result = Builder.CreateAdd(Result, LinearOffset, "switch.offset",
+    if (!MapBase->isZero())
+      Result = Builder.CreateAdd(Result, MapBase, "switch.offset",
                                  /*HasNUW = */ false,
                                  /*HasNSW = */ !LinearMapValWrapped);
     return Result;
