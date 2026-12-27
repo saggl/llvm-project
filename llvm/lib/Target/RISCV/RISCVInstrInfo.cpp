@@ -25,6 +25,7 @@
 #include "llvm/CodeGen/LiveVariables.h"
 #include "llvm/CodeGen/MachineCombinerPattern.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/MachineTraceMetrics.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
@@ -2105,6 +2106,40 @@ unsigned RISCVInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   default:
     return get(Opcode).getSize();
   }
+}
+
+bool RISCVInstrInfo::shouldHoist(const MachineInstr &MI,
+                                 const MachineLoop *FromLoop) const {
+  if (!STI.hasStdExtE() || STI.is64Bit() || !STI.hasStdExtZca())
+    return true;
+
+  switch (MI.getOpcode()) {
+  case RISCV::ADDI:
+    // Leave small constants that fit in C.LI to the usual LICM heuristic.
+    if (MI.getOperand(1).getReg() != RISCV::X0 || !MI.getOperand(2).isImm() ||
+        isInt<6>(MI.getOperand(2).getImm()))
+      return true;
+    break;
+  case RISCV::LUI:
+  case RISCV::PseudoMovAddr:
+    break;
+  default:
+    return true;
+  }
+
+  const MachineFunction &MF = *FromLoop->getHeader()->getParent();
+  if (!MI.getOperand(0).getReg().isVirtual() ||
+      !MF.getFunction().hasMinSize() || !MF.getFrameInfo().hasCalls())
+    return true;
+
+  // RV32E has only two callee-saved GPRs. Extending the live range of a
+  // constant or address across a call can introduce spills. Look for calls
+  // defining the return address instead of scanning every instruction.
+  return llvm::none_of(MF.getRegInfo().def_instructions(RISCV::X1),
+                       [FromLoop](const MachineInstr &Def) {
+                         return Def.isCall() &&
+                                FromLoop->contains(Def.getParent());
+                       });
 }
 
 bool RISCVInstrInfo::isAsCheapAsAMove(const MachineInstr &MI) const {
