@@ -630,7 +630,7 @@ getPushOrLibCallsSavedInfo(const MachineFunction &MF,
         continue;
     }
 
-    if (llvm::is_contained(FixedCSRFIMap, CS.getReg()))
+    if (CS.getFrameIdx() < 0 && llvm::is_contained(FixedCSRFIMap, CS.getReg()))
       PushOrLibCallsCSI.push_back(CS);
   }
 
@@ -1379,7 +1379,8 @@ void RISCVFrameLowering::emitEpilogue(MachineFunction &MF,
     }
   };
 
-  if (RVFI->useSaveRestoreLibCalls(MF)) {
+  // Only a prologue that actually called a save helper needs this epilogue.
+  if (RVFI->getLibCallStackSize()) {
     if (RVFI->hasShadowStack(MF)) {
       // We don't use `__riscv_restore_<N>` to restore in this case, so we need
       // to make sure we're correctly accounting for the stack deallocation we
@@ -2279,6 +2280,21 @@ bool RISCVFrameLowering::assignCalleeSavedSpillSlots(
     }
   }
 
+  // When we already adjust sp, saving just ra inline costs a c.swsp, a
+  // c.lwsp and a c.jr. Even after relaxation, calling the save helper and
+  // jumping to the restore helper costs at least as much.
+  bool UseLibCalls = RVFI->useSaveRestoreLibCalls(MF);
+  if (UseLibCalls && !STI.is64Bit() && STI.hasStdExtZca() &&
+      getStackAlign() == Align(16) && MF.getFunction().hasMinSize() &&
+      CSI.size() == 1 && CSI.front().getReg() == RAReg &&
+      !RVFI->hasShadowStack(MF)) {
+    // The aligned frame can grow by 16 bytes for the spill. Keep the
+    // offset within the 252-byte limit of c.swsp and c.lwsp.
+    uint64_t Size = MFI.estimateStackSize(MF);
+    if (Size && Size < 256)
+      UseLibCalls = false;
+  }
+
   for (auto &CS : CSI) {
     MCRegister Reg = CS.getReg();
     const TargetRegisterClass *RC = RegInfo->getMinimalPhysRegClass(Reg);
@@ -2298,7 +2314,7 @@ bool RISCVFrameLowering::assignCalleeSavedSpillSlots(
       }
     }
 
-    if (RVFI->useSaveRestoreLibCalls(MF) || RVFI->isPushable(MF)) {
+    if (UseLibCalls || RVFI->isPushable(MF)) {
       const auto *FII = llvm::find_if(
           FixedCSRFIMap, [&](MCPhysReg P) { return P == CS.getReg(); });
       unsigned RegNum = std::distance(std::begin(FixedCSRFIMap), FII);

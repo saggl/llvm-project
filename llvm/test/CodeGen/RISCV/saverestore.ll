@@ -4,6 +4,7 @@
 ; RUN: llc -mtriple=riscv64 -mattr=+save-restore < %s | FileCheck %s -check-prefix=RV64I-SR
 ; RUN: llc -mtriple=riscv32 -mattr=+f,+save-restore -target-abi=ilp32f < %s | FileCheck %s -check-prefix=RV32I-FP-SR
 ; RUN: llc -mtriple=riscv64 -mattr=+f,+d,+save-restore -target-abi=lp64d < %s | FileCheck %s -check-prefix=RV64I-FP-SR
+; RUN: llc -mtriple=riscv32 -mattr=+c,+save-restore -verify-machineinstrs < %s | FileCheck %s -check-prefix=RV32C-SR
 
 ; Check that the correct save/restore libcalls are generated.
 
@@ -244,9 +245,58 @@ entry:
   ret void
 }
 
-; Check that dynamic allocation calculations remain correct
-
 declare void @notdead(ptr)
+
+; The extra spill makes this a 256-byte frame. The return address is
+; still in range of c.swsp and c.lwsp.
+define void @small_frame() minsize uwtable {
+; RV32I-SR-LABEL: small_frame:
+; RV32I-SR:         call t0, __riscv_save_0
+; RV32I-SR:         tail __riscv_restore_0
+;
+; RV32C-SR-LABEL: small_frame:
+; RV32C-SR:         addi sp, sp, -256
+; RV32C-SR-NEXT:    .cfi_def_cfa_offset 256
+; RV32C-SR-NEXT:    sw ra, 252(sp)
+; RV32C-SR-NEXT:    .cfi_offset ra, -4
+; RV32C-SR:         call notdead
+; RV32C-SR-NEXT:    lw ra, 252(sp)
+; RV32C-SR-NEXT:    .cfi_restore ra
+; RV32C-SR-NEXT:    addi sp, sp, 256
+; RV32C-SR-NEXT:    .cfi_def_cfa_offset 0
+; RV32C-SR-NEXT:    ret
+  %p = alloca [240 x i8], align 4
+  call void @notdead(ptr %p)
+  ret void
+}
+
+define void @large_frame() minsize nounwind {
+; RV32C-SR-LABEL: large_frame:
+; RV32C-SR:         call t0, __riscv_save_0
+; RV32C-SR:         tail __riscv_restore_0
+  %p = alloca [256 x i8], align 4
+  call void @notdead(ptr %p)
+  ret void
+}
+
+define void @no_frame(ptr %p) minsize nounwind {
+; RV32C-SR-LABEL: no_frame:
+; RV32C-SR:         call t0, __riscv_save_0
+; RV32C-SR:         tail __riscv_restore_0
+  call void @notdead(ptr %p)
+  ret void
+}
+
+define i32 @save_more(i32 %x) minsize nounwind {
+; RV32C-SR-LABEL: save_more:
+; RV32C-SR:         call t0, __riscv_save_1
+; RV32C-SR:         tail __riscv_restore_1
+  %p = alloca i32, align 4
+  call void @notdead(ptr %p)
+  ret i32 %x
+}
+
+; Check that dynamic allocation calculations remain correct
 
 define void @alloca(i32 %n) nounwind {
 ; RV32I-LABEL: alloca:
