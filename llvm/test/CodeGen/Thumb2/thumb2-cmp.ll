@@ -297,3 +297,14 @@ true:
 false:
   ret i32 2
 }
+
+; A signed comparison against -1 can use a narrow CMP against zero.
+define i32 @sgt_neg_one(i32 %a, i32 %x, i32 %y) minsize {
+; CHECK-LABEL: sgt_neg_one:
+; CHECK:       cmp r0, #0
+; CHECK-NEXT:  it lt
+; CHECK-NEXT:  movlt r1, r2
+  %c = icmp sgt i32 %a, -1
+  %r = select i1 %c, i32 %x, i32 %y
+  ret i32 %r
+}

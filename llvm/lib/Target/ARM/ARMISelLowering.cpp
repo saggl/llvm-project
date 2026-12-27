@@ -4676,8 +4676,12 @@ SDValue ARMTargetLowering::getARMCmp(SDValue LHS, SDValue RHS, ISD::CondCode CC,
 
   if (ConstantSDNode *RHSC = dyn_cast<ConstantSDNode>(RHS.getNode())) {
     unsigned C = RHSC->getZExtValue();
-    if (!isLegalICmpImmediate((int32_t)C)) {
-      // Constant does not fit, try adjusting it by one.
+    // Signed x > -1 and x <= -1 can use a narrow Thumb-2 CMP against
+    // zero. The resulting sign test may also reuse flags from the producer.
+    bool PreferZero = Subtarget->isThumb2() && Subtarget->hasMinSize() &&
+                      C == ~0U && (CC == ISD::SETGT || CC == ISD::SETLE);
+    if (PreferZero || !isLegalICmpImmediate((int32_t)C)) {
+      // Try adjusting the constant by one.
       switch (CC) {
       default: break;
       case ISD::SETLT:
