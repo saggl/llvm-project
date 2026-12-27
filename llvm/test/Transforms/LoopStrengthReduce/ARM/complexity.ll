@@ -2,6 +2,7 @@ target datalayout = "e-m:e-p:32:32-i64:64-v128:64:128-a:0:32-n32-S64"
 
 ; RUN: opt -mtriple=thumbv7em %s -S -loop-reduce -lsr-complexity-limit=65536 -o - | FileCheck %s
 ; RUN: opt -mtriple=thumbv7em %s -S -loop-reduce -lsr-complexity-limit=2147483647 -o - | FileCheck %s
+; RUN: opt -mtriple=thumbv6m-none-eabi %s -S -passes=loop-reduce | FileCheck %s --check-prefix=THUMB1
 
 ; CHECK-LABEL: for.body12.us.us:
 ; CHECK: [[LSR_IV6:%[^ ]+]] = phi ptr [ [[SCEVGEP7:%[^ ]+]], %for.body12.us.us ], [ [[SCEVGEP5:%[^ ]+]], %for.cond9.preheader.us.us ]
@@ -110,3 +111,55 @@ for.cond.cleanup:                                 ; preds = %for.cond.cleanup3, 
   ret void
 }
 
+; The original pointer remains live after the loop. Reusing it for every
+; address would require six separate indices. A single pointer IV covers
+; all six fields with legal Thumb-1 displacements.
+define void @init_fields(ptr %p, i8 %n) minsize optsize {
+; THUMB1-LABEL: define void @init_fields(
+; THUMB1: header:
+; THUMB1-NEXT: [[BASE:%.*]] = phi ptr [ [[NEXT:%.*]], %body ], [ %p, %entry ]
+; THUMB1-NEXT: %i = phi i32
+; THUMB1-NEXT: %done = icmp eq
+; THUMB1: body:
+; THUMB1-DAG: getelementptr i8, ptr [[BASE]], i32 16
+; THUMB1-DAG: getelementptr i8, ptr [[BASE]], i32 17
+; THUMB1-DAG: getelementptr i8, ptr [[BASE]], i32 19
+; THUMB1-DAG: getelementptr i8, ptr [[BASE]], i32 32
+; THUMB1-DAG: getelementptr i8, ptr [[BASE]], i32 36
+; THUMB1-DAG: getelementptr i8, ptr [[BASE]], i32 40
+; THUMB1: [[NEXT]] = getelementptr i8, ptr [[BASE]], i32 40
+; THUMB1-NEXT: br label %header
+entry:
+  %count = zext i8 %n to i32
+  br label %header
+
+header:
+  %i = phi i32 [ 0, %entry ], [ %inc, %body ]
+  %done = icmp eq i32 %i, %count
+  br i1 %done, label %exit, label %body
+
+body:
+  %off = mul nuw nsw i32 %i, 40
+  %q = getelementptr inbounds i8, ptr %p, i32 %off
+  %a = getelementptr inbounds i8, ptr %q, i32 16
+  %b = getelementptr inbounds i8, ptr %q, i32 17
+  %c = getelementptr inbounds i8, ptr %q, i32 19
+  %d = getelementptr inbounds i8, ptr %q, i32 32
+  %e = getelementptr inbounds i8, ptr %q, i32 36
+  %f = getelementptr inbounds i8, ptr %q, i32 40
+  %val = trunc i32 %i to i8
+  store i32 0, ptr %d, align 4
+  store ptr null, ptr %e, align 4
+  store i32 0, ptr %f, align 4
+  store i8 0, ptr %c, align 1
+  store i8 %val, ptr %a, align 1
+  store i8 1, ptr %b, align 1
+  %inc = add nuw nsw i32 %i, 1
+  br label %header
+
+exit:
+  call void @use(ptr %p)
+  ret void
+}
+
+declare void @use(ptr)

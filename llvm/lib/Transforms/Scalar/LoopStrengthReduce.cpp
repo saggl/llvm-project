@@ -59,6 +59,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/PointerIntPair.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -1206,6 +1207,8 @@ public:
     C.NumPrePostIndex = 0;
   }
 
+  unsigned getNumRegs() const { return C.NumRegs; }
+
   bool isLess(const Cost &Other) const;
 
   void Lose();
@@ -2269,6 +2272,7 @@ class LSRInstance {
   void FilterOutUndesirableDedicatedRegisters();
 
   size_t EstimateSearchSpaceComplexity() const;
+  void NarrowSearchSpaceBySharedBase();
   void NarrowSearchSpaceByDetectingSupersets();
   void NarrowSearchSpaceByCollapsingUnrolledCode();
   void NarrowSearchSpaceByRefilteringUndesirableDedicatedRegisters();
@@ -5582,11 +5586,72 @@ void LSRInstance::NarrowSearchSpaceByPickingWinnerRegs() {
   }
 }
 
+/// When register pressure is high, prefer a single induction variable that
+/// can address every field in a loop. A base shared by many two-register
+/// formulae may otherwise win even if it needs a separate IV for each field.
+void LSRInstance::NarrowSearchSpaceBySharedBase() {
+  if (!L->getHeader()->getParent()->hasMinSize() ||
+      EstimateSearchSpaceComplexity() < Opts.lsr_complexity_limit ||
+      BaselineCost.getNumRegs() <
+          TTI.getNumberOfRegisters(TTI.getRegisterClassForType(false)))
+    return;
+
+  // Check the whole address, including any displacement left unfolded by
+  // reassociation. A legal address might otherwise need another register.
+  auto GetBase = [&](const LSRUse &LU, const Formula &F) -> const SCEV * {
+    if (F.BaseRegs.size() != 1 || F.ScaledReg || F.BaseGV ||
+        (F.BaseOffset && F.UnfoldedOffset))
+      return nullptr;
+    const auto *AR = dyn_cast<SCEVAddRecExpr>(F.BaseRegs.front());
+    if (!AR || AR->getLoop() != L)
+      return nullptr;
+    Immediate Offset = F.UnfoldedOffset ? F.UnfoldedOffset : F.BaseOffset;
+    if (!isAMCompletelyFolded(TTI, LU.MinOffset, LU.MaxOffset, LU.Kind,
+                              LU.AccessTy, nullptr, Offset, true, 0))
+      return nullptr;
+    return AR;
+  };
+
+  SmallPtrSet<const SCEV *, 4> Common;
+  unsigned NumAddresses = 0;
+  for (const LSRUse &LU : Uses) {
+    if (LU.Kind != LSRUse::Address || LU.AllFixupsOutsideLoop)
+      continue;
+
+    SmallPtrSet<const SCEV *, 4> Bases;
+    for (const Formula &F : LU.Formulae)
+      if (const SCEV *Base = GetBase(LU, F))
+        Bases.insert(Base);
+
+    if (++NumAddresses == 1)
+      Common = std::move(Bases);
+    else
+      set_intersect(Common, Bases);
+    if (Common.empty())
+      return;
+  }
+
+  // Leave the choice to the existing heuristics if several bases work.
+  if (NumAddresses < 2 || Common.size() != 1)
+    return;
+
+  const SCEV *Base = *Common.begin();
+  for (auto [Idx, LU] : enumerate(Uses)) {
+    if (LU.Kind != LSRUse::Address || LU.AllFixupsOutsideLoop)
+      continue;
+    llvm::erase_if(LU.Formulae, [&](const Formula &F) {
+      return GetBase(LU, F) != Base;
+    });
+    LU.RecomputeRegs(Idx, RegUses);
+  }
+}
+
 /// If there are an extraordinary number of formulae to choose from, use some
 /// rough heuristics to prune down the number of formulae. This keeps the main
 /// solver from taking an extraordinary amount of time in some worst-case
 /// scenarios.
 void LSRInstance::NarrowSearchSpaceUsingHeuristics() {
+  NarrowSearchSpaceBySharedBase();
   NarrowSearchSpaceByDetectingSupersets();
   NarrowSearchSpaceByCollapsingUnrolledCode();
   NarrowSearchSpaceByRefilteringUndesirableDedicatedRegisters();
