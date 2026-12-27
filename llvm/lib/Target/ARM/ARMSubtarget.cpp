@@ -29,8 +29,10 @@
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCTargetOptions.h"
 #include "llvm/Option/LibraryOptions.h"
@@ -445,6 +447,28 @@ bool ARMSubtarget::isGVIndirectSymbol(const GlobalValue *GV) const {
 
 bool ARMSubtarget::isGVInGOT(const GlobalValue *GV) const {
   return isTargetELF() && TM.isPositionIndependent() && !GV->isDSOLocal();
+}
+
+// Multiple addresses into local objects can stay live across an entire loop.
+// Try source order when the entry block exports several such addresses.
+static ScheduleDAGSDNodes *createThumbSizeScheduler(SelectionDAGISel *IS,
+                                                    CodeGenOptLevel Level) {
+  const BasicBlock &Entry = IS->MF->getFunction().getEntryBlock();
+  unsigned LiveAddresses = 0;
+  for (const Instruction &I : Entry) {
+    const auto *GEP = dyn_cast<GetElementPtrInst>(&I);
+    if (GEP && isa<AllocaInst>(GEP->getPointerOperand()) &&
+        GEP->isUsedOutsideOfBlock(&Entry) && ++LiveAddresses > 1)
+      return createSourceListDAGScheduler(IS, Level);
+  }
+  return createBURRListDAGScheduler(IS, Level);
+}
+
+RegisterScheduler::FunctionPassCtor
+ARMSubtarget::getDAGScheduler(CodeGenOptLevel Level) const {
+  if (Level != CodeGenOptLevel::None && isThumb2() && isMClass() && hasMinSize())
+    return createThumbSizeScheduler;
+  return nullptr;
 }
 
 bool ARMSubtarget::enableMachineScheduler() const {

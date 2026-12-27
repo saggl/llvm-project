@@ -442,6 +442,9 @@ public:
 
   bool isLittle() const { return IsLittle; }
 
+  RegisterScheduler::FunctionPassCtor
+  getDAGScheduler(CodeGenOptLevel OptLevel) const override;
+
   /// Returns true if machine scheduler should be enabled.
   bool enableMachineScheduler() const override;
 
