@@ -101,3 +101,95 @@ entry:
 ; CHECK: movs
 ; CHECK: movs
 ; CHECK: bx lr
+
+; Keep one move above the compare so only the conditional branch is needed.
+define i32 @select_constants(i32 %x, i32 %y) minsize {
+  %t = icmp eq i32 %x, 7
+  %c = select i1 %t, i32 12, i32 32
+  %sum = add i32 %y, %c
+  ret i32 %sum
+}
+; CHECK-LABEL: select_constants:
+; CHECK: movs [[VAL:r[0-7]]], #12
+; CHECK-NEXT: cmp r0, #7
+; CHECK-NEXT: beq
+; CHECK: movs [[VAL]], #32
+; CHECK-NOT: b {{.*}}
+; CHECK: adds r0, r1, [[VAL]]
+; CHECK-NEXT: bx lr
+
+; Without minsize, keep the moves on their respective paths.
+define i32 @select_default(i32 %x, i32 %y) {
+  %t = icmp eq i32 %x, 7
+  %c = select i1 %t, i32 12, i32 32
+  %sum = add i32 %y, %c
+  ret i32 %sum
+}
+; CHECK-LABEL: select_default:
+; CHECK: cmp r0, #7
+; CHECK-NEXT: beq
+; CHECK: movs r0, #32
+; CHECK: movs r0, #12
+
+; The mask needs another register between the move and the compare.
+define i32 @select_with_mask(i32 %x, i32 %y) minsize {
+  %bit = and i32 %x, 40
+  %t = icmp eq i32 %bit, 0
+  %c = select i1 %t, i32 12, i32 32
+  %sum = add i32 %y, %c
+  ret i32 %sum
+}
+; CHECK-LABEL: select_with_mask:
+; CHECK: movs [[MASK:r[0-7]]], #40
+; CHECK-NEXT: tst r0, [[MASK]]
+; CHECK-NEXT: beq
+; CHECK: movs r0, #32
+; CHECK: movs r0, #12
+
+; Keep sinking when the PHI value is needed only on a later branch.
+define void @select_later_use(i32 %x, i32 %y, ptr %p) minsize {
+entry:
+  %t = icmp eq i32 %x, 7
+  br i1 %t, label %join, label %rhs
+rhs:
+  store volatile i32 %x, ptr %p
+  br label %join
+join:
+  %c = phi i32 [12, %entry], [32, %rhs]
+  %u = icmp eq i32 %y, 0
+  br i1 %u, label %store, label %exit
+store:
+  store volatile i32 %c, ptr %p
+  br label %exit
+exit:
+  ret void
+}
+; CHECK-LABEL: select_later_use:
+; CHECK: cmp r0, #7
+; CHECK-NEXT: bne
+; CHECK: movs r0, #12
+; CHECK-NEXT: b
+; CHECK: movs r0, #32
+
+; Keep the constant off the hot path when the direct edge is unlikely.
+; CHECK-LABEL: cold_constant:
+; CHECK-NOT: movs {{r[0-7]}}, #1
+; CHECK: cmp {{r[0-7]}}, #0
+; CHECK-NEXT: beq
+; CHECK: movs r0, #1
+define i32 @cold_constant(i32 %x) minsize {
+entry:
+  %cmp = icmp eq i32 %x, 0
+  br i1 %cmp, label %end, label %work, !prof !0
+
+work:
+  call void @work()
+  br label %end
+
+end:
+  %result = phi i32 [ 1, %entry ], [ 0, %work ]
+  ret i32 %result
+}
+
+declare void @work()
+!0 = !{!"branch_weights", i32 1, i32 9}

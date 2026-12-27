@@ -1195,6 +1195,40 @@ bool MachineSinking::registerPressureExceedsLimit(
   return false;
 }
 
+// Splitting the edge for one of two constants can introduce an extra
+// unconditional branch. To limit register pressure, only keep a move right
+// before the compare and branch when the join immediately uses the result.
+static bool isShortConstantSelect(const MachineInstr &MI, Register Reg,
+                                  const MachineBasicBlock &Join,
+                                  const MachineRegisterInfo &MRI) {
+  if (!MRI.hasOneNonDBGUse(Reg))
+    return false;
+  const MachineOperand &Use = *MRI.use_nodbg_begin(Reg);
+  const MachineInstr &Phi = *Use.getParent();
+  if (!Phi.isPHI() || Phi.getParent() != &Join ||
+      Phi.getNumExplicitOperands() != 5 ||
+      Phi.getOperand(Use.getOperandNo() + 1).getMBB() != MI.getParent())
+    return false;
+
+  Register Other = Phi.getOperand(Use.getOperandNo() == 1 ? 3 : 1).getReg();
+  const MachineInstr *Def = Other.isVirtual() ? MRI.getVRegDef(Other) : nullptr;
+  if (!Def || !Def->isMoveImmediate())
+    return false;
+
+  auto End = MI.getParent()->instr_end();
+  auto Cmp = next_nodbg(MI.getIterator(), End);
+  if (Cmp == End || !Cmp->isCompare())
+    return false;
+  auto Br = next_nodbg(Cmp, End);
+  if (Br == End || !Br->isConditionalBranch())
+    return false;
+
+  Register Result = Phi.getOperand(0).getReg();
+  auto First = skipDebugInstructionsForward(Join.getFirstNonPHI(), Join.end());
+  return First != Join.end() && MRI.hasOneNonDBGUse(Result) &&
+         First->readsRegister(Result, MRI.getTargetRegisterInfo());
+}
+
 /// isProfitableToSinkTo - Return true if it is profitable to sink MI.
 bool MachineSinking::isProfitableToSinkTo(Register Reg, MachineInstr &MI,
                                           MachineBasicBlock *MBB,
@@ -1213,6 +1247,14 @@ bool MachineSinking::isProfitableToSinkTo(Register Reg, MachineInstr &MI,
   // cycle, even if the latter post-dominates the former (PR21115).
   if (CI->getCycleDepth(MBB) > CI->getCycleDepth(SuccToSinkTo))
     return true;
+
+  // Keeping the move above the branch executes it on both paths. Let it
+  // sink if the edge that needs the constant is less likely.
+  if (MI.isMoveImmediate() && MBB->getParent()->getFunction().hasMinSize() &&
+      MBB == MI.getParent() &&
+      isShortConstantSelect(MI, Reg, *SuccToSinkTo, *MRI) &&
+      MBPI->getEdgeProbability(MBB, SuccToSinkTo) >= BranchProbability(1, 2))
+    return false;
 
   // Check if only use in post dominated block is PHI instruction.
   bool NonPHIUse = false;
