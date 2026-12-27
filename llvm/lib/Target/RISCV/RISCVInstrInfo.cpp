@@ -2107,6 +2107,29 @@ unsigned RISCVInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   }
 }
 
+bool RISCVInstrInfo::shouldHoist(const MachineInstr &MI,
+                                 const MachineLoop *FromLoop) const {
+  // RV32E has only two callee-saved GPRs. In non-leaf functions, keeping
+  // constants and addresses live across calls can introduce spills. Prefer
+  // materializing them at their uses when compressed code size matters.
+  const MachineFunction &MF = *MI.getMF();
+  if (!STI.hasStdExtE() || STI.is64Bit() || !STI.hasStdExtZca() ||
+      !MF.getFunction().hasMinSize() || !MF.getFrameInfo().hasCalls())
+    return true;
+
+  switch (MI.getOpcode()) {
+  case RISCV::ADDI:
+    if (MI.getOperand(1).getReg() != RISCV::X0)
+      return true;
+    [[fallthrough]];
+  case RISCV::LUI:
+  case RISCV::PseudoMovAddr:
+    return !MI.getOperand(0).getReg().isVirtual();
+  default:
+    return true;
+  }
+}
+
 bool RISCVInstrInfo::isAsCheapAsAMove(const MachineInstr &MI) const {
   const unsigned Opcode = MI.getOpcode();
   switch (Opcode) {
